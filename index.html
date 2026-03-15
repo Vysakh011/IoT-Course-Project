@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Patient Monitor</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.1.0/paho-mqtt.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Syne:wght@400;700;800&display=swap');
+
+  :root {
+    --bg:        #050d14;
+    --surface:   #0b1822;
+    --border:    #112233;
+    --green:     #00e5a0;
+    --red:       #ff3c5a;
+    --amber:     #ffb800;
+    --blue:      #00b8ff;
+    --dim:       #3a5068;
+    --text:      #c8dde8;
+    --mono:      'Share Tech Mono', monospace;
+    --sans:      'Syne', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* scanline overlay */
+  body::before {
+    content:'';
+    position:fixed; inset:0; pointer-events:none; z-index:100;
+    background: repeating-linear-gradient(
+      0deg, transparent, transparent 2px,
+      rgba(0,0,0,.08) 2px, rgba(0,0,0,.08) 4px
+    );
+  }
+
+  /* ── header ── */
+  header {
+    display:flex; align-items:center; justify-content:space-between;
+    padding: 1.2rem 2rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .logo { font-size:1.1rem; font-weight:800; letter-spacing:.15em; color:var(--green); }
+  .logo span { color:var(--dim); font-weight:400; }
+  #conn-badge {
+    font-family:var(--mono); font-size:.75rem; padding:.3rem .8rem;
+    border-radius:2px; border:1px solid currentColor;
+    transition: color .3s, border-color .3s;
+  }
+  #conn-badge.connecting { color:var(--amber); }
+  #conn-badge.connected  { color:var(--green); }
+  #conn-badge.error      { color:var(--red);   }
+
+  /* ── grid ── */
+  main {
+    display:grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap:1.5rem;
+    padding:2rem;
+    max-width:1100px; margin:0 auto;
+  }
+
+  .card {
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:4px;
+    padding:1.5rem;
+    position:relative;
+    overflow:hidden;
+  }
+  .card::after {           /* accent bar */
+    content:'';
+    position:absolute; top:0; left:0; right:0; height:2px;
+    background: var(--accent, var(--green));
+  }
+
+  .card-label {
+    font-family:var(--mono); font-size:.68rem;
+    letter-spacing:.18em; color:var(--dim);
+    text-transform:uppercase; margin-bottom:.6rem;
+  }
+  .card-value {
+    font-family:var(--mono); font-size:3rem; font-weight:400;
+    color: var(--accent, var(--green));
+    line-height:1;
+  }
+  .card-unit {
+    font-family:var(--mono); font-size:.9rem;
+    color:var(--dim); margin-left:.3rem;
+  }
+  .card-sub {
+    font-family:var(--mono); font-size:.72rem;
+    color:var(--dim); margin-top:.6rem;
+  }
+
+  /* ── heart rate card ── */
+  #hr-card { --accent: var(--red); grid-column: span 1; }
+  #hr-card .pulse-ring {
+    position:absolute; top:1.2rem; right:1.5rem;
+    width:42px; height:42px;
+    border-radius:50%;
+    border:2px solid var(--red);
+    animation: pulse-ring 1.2s ease-out infinite;
+    opacity:0;
+  }
+  #hr-card .pulse-dot {
+    position:absolute; top:50%; left:50%;
+    transform:translate(-50%,-50%);
+    width:16px; height:16px;
+    border-radius:50%; background:var(--red);
+  }
+  @keyframes pulse-ring {
+    0%   { transform:scale(0.8); opacity:.9; }
+    100% { transform:scale(2.4); opacity:0; }
+  }
+  #hr-card.no-finger { --accent:var(--dim); }
+  #hr-card.no-finger .pulse-ring { animation:none; }
+
+  /* ── ECG mini-chart ── */
+  #ecg-card { --accent:var(--green); grid-column: span 2; }
+  #ecg-canvas { width:100%; height:80px; display:block; margin-top:.8rem; }
+
+  /* ── accel card ── */
+  #accel-card { --accent:var(--blue); }
+  .axis-row { display:flex; align-items:center; gap:.6rem; margin:.35rem 0; }
+  .axis-lbl { font-family:var(--mono); font-size:.72rem; color:var(--dim); width:16px; }
+  .axis-bar-bg {
+    flex:1; height:8px; background:var(--border); border-radius:2px; overflow:hidden;
+  }
+  .axis-bar {
+    height:100%; border-radius:2px;
+    transition: width .2s;
+  }
+  .axis-val { font-family:var(--mono); font-size:.72rem; width:46px; text-align:right; }
+
+  /* ── fall alert card ── */
+  #fall-card { --accent:var(--amber); }
+  #fall-card.alert { --accent:var(--red); background:#1a0a0e; }
+  #fall-card.alert { animation: shake .4s ease; }
+  @keyframes shake {
+    0%,100%{ transform:translateX(0); }
+    25%    { transform:translateX(-6px); }
+    75%    { transform:translateX(6px); }
+  }
+  #fall-status { font-family:var(--mono); font-size:1rem; margin-top:.4rem; }
+  #fall-time   { font-family:var(--mono); font-size:.72rem; color:var(--dim); margin-top:.4rem; }
+  #fall-reset  {
+    display:none; margin-top:.8rem;
+    font-family:var(--mono); font-size:.75rem;
+    background:none; border:1px solid var(--red); color:var(--red);
+    padding:.3rem .8rem; border-radius:2px; cursor:pointer;
+  }
+  #fall-card.alert #fall-reset { display:inline-block; }
+
+  /* ── log ── */
+  #log-card { --accent:var(--dim); grid-column: 1 / -1; }
+  #log { font-family:var(--mono); font-size:.72rem; color:var(--dim);
+         height:100px; overflow-y:auto; margin-top:.6rem; }
+  #log p { border-bottom:1px solid var(--border); padding:.25rem 0; }
+  #log p.warn { color:var(--red); }
+
+  @media(max-width:600px){
+    #ecg-card { grid-column:span 1; }
+    .card-value { font-size:2.2rem; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">VITAL<span>WATCH</span></div>
+  <div id="conn-badge" class="connecting">● CONNECTING…</div>
+</header>
+
+<main>
+
+  <!-- Heart Rate -->
+  <div class="card" id="hr-card">
+    <div class="card-label">Heart Rate</div>
+    <div>
+      <span class="card-value" id="hr-val">--</span>
+      <span class="card-unit">BPM</span>
+    </div>
+    <div class="card-sub" id="hr-sub">waiting for sensor…</div>
+    <div class="pulse-ring"><div class="pulse-dot"></div></div>
+  </div>
+
+  <!-- Fall Alert -->
+  <div class="card" id="fall-card">
+    <div class="card-label">Fall Detection</div>
+    <div id="fall-status">✓ No fall detected</div>
+    <div id="fall-time"></div>
+    <button id="fall-reset" onclick="clearFall()">Clear Alert</button>
+  </div>
+
+  <!-- Accelerometer -->
+  <div class="card" id="accel-card">
+    <div class="card-label">Accelerometer (g)</div>
+    <div class="axis-row">
+      <span class="axis-lbl">X</span>
+      <div class="axis-bar-bg"><div class="axis-bar" id="bar-x" style="background:var(--blue);width:50%"></div></div>
+      <span class="axis-val" id="val-x">0.000</span>
+    </div>
+    <div class="axis-row">
+      <span class="axis-lbl">Y</span>
+      <div class="axis-bar-bg"><div class="axis-bar" id="bar-y" style="background:var(--green);width:50%"></div></div>
+      <span class="axis-val" id="val-y">0.000</span>
+    </div>
+    <div class="axis-row">
+      <span class="axis-lbl">Z</span>
+      <div class="axis-bar-bg"><div class="axis-bar" id="bar-z" style="background:var(--amber);width:50%"></div></div>
+      <span class="axis-val" id="val-z">0.000</span>
+    </div>
+  </div>
+
+  <!-- ECG Waveform -->
+  <div class="card" id="ecg-card">
+    <div class="card-label">IR Waveform (MAX30102)</div>
+    <canvas id="ecg-canvas"></canvas>
+  </div>
+
+  <!-- Log -->
+  <div class="card" id="log-card">
+    <div class="card-label">Event Log</div>
+    <div id="log"></div>
+  </div>
+
+</main>
+
+<script>
+// ── config ───────────────────────────────────────────────────────
+const BROKER_HOST = 'broker.hivemq.com';
+const BROKER_PORT = 8884;          // WSS (TLS WebSocket)
+const TOPIC_VITALS = 'patient/vitals';
+const TOPIC_FALL   = 'patient/fall';
+const CLIENT_ID    = 'webdash_' + Math.random().toString(36).substr(2, 8);
+
+// ── ECG buffer ───────────────────────────────────────────────────
+const IR_BUF_SIZE = 120;
+let irBuf = new Array(IR_BUF_SIZE).fill(0);
+let irMin = Infinity, irMax = -Infinity;
+
+// ── DOM refs ─────────────────────────────────────────────────────
+const badge     = document.getElementById('conn-badge');
+const hrVal     = document.getElementById('hr-val');
+const hrSub     = document.getElementById('hr-sub');
+const hrCard    = document.getElementById('hr-card');
+const fallCard  = document.getElementById('fall-card');
+const fallStat  = document.getElementById('fall-status');
+const fallTime  = document.getElementById('fall-time');
+const barX = document.getElementById('bar-x'), valX = document.getElementById('val-x');
+const barY = document.getElementById('bar-y'), valY = document.getElementById('val-y');
+const barZ = document.getElementById('bar-z'), valZ = document.getElementById('val-z');
+const logEl = document.getElementById('log');
+const canvas  = document.getElementById('ecg-canvas');
+const ctx     = canvas.getContext('2d');
+
+// ── log helper ───────────────────────────────────────────────────
+function logMsg(text, warn=false) {
+  const p = document.createElement('p');
+  if (warn) p.classList.add('warn');
+  const t = new Date().toLocaleTimeString();
+  p.textContent = `[${t}] ${text}`;
+  logEl.prepend(p);
+  while (logEl.children.length > 40) logEl.removeChild(logEl.lastChild);
+}
+
+// ── axis bar helper ──────────────────────────────────────────────
+function updateAxis(bar, valEl, v) {
+  const pct = Math.min(100, Math.max(0, (v + 2) / 4 * 100));   // ±2g → 0-100%
+  bar.style.width = pct + '%';
+  valEl.textContent = v.toFixed(3);
+}
+
+// ── ECG canvas draw ──────────────────────────────────────────────
+function drawECG() {
+  const W = canvas.offsetWidth * devicePixelRatio;
+  const H = canvas.offsetHeight * devicePixelRatio;
+  if (canvas.width !== W || canvas.height !== H) {
+    canvas.width = W; canvas.height = H;
+  }
+  ctx.clearRect(0, 0, W, H);
+
+  // grid lines
+  ctx.strokeStyle = 'rgba(17,34,51,.8)';
+  ctx.lineWidth = 1;
+  for (let y = 0; y <= 4; y++) {
+    const yp = y / 4 * H;
+    ctx.beginPath(); ctx.moveTo(0, yp); ctx.lineTo(W, yp); ctx.stroke();
+  }
+
+  if (irMin === Infinity) return;
+  const range = (irMax - irMin) || 1;
+
+  ctx.beginPath();
+  ctx.strokeStyle = getComputedStyle(document.documentElement)
+                      .getPropertyValue('--green').trim();
+  ctx.lineWidth = 1.5 * devicePixelRatio;
+  ctx.shadowColor = ctx.strokeStyle;
+  ctx.shadowBlur = 6 * devicePixelRatio;
+
+  for (let i = 0; i < IR_BUF_SIZE; i++) {
+    const x = (i / (IR_BUF_SIZE - 1)) * W;
+    const y = H - ((irBuf[i] - irMin) / range) * H * 0.85 - H * 0.075;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+// ── fall clear ───────────────────────────────────────────────────
+function clearFall() {
+  fallCard.classList.remove('alert');
+  fallStat.textContent = '✓ No fall detected';
+  fallTime.textContent = '';
+  logMsg('Fall alert cleared by user.');
+}
+
+// ── MQTT ─────────────────────────────────────────────────────────
+const client = new Paho.MQTT.Client(BROKER_HOST, BROKER_PORT, '/mqtt', CLIENT_ID);
+
+client.onConnectionLost = (r) => {
+  badge.className = 'error';
+  badge.textContent = '● DISCONNECTED';
+  logMsg('MQTT disconnected: ' + r.errorMessage, true);
+  setTimeout(connect, 3000);
+};
+
+client.onMessageArrived = (msg) => {
+  try {
+    const data = JSON.parse(msg.payloadString);
+
+    if (msg.destinationName === TOPIC_VITALS) {
+      // IR waveform
+      const ir = data.ir || 0;
+      irBuf.push(ir); irBuf.shift();
+      if (ir > 50000) {
+        irMin = Math.min(irMin, ...irBuf.filter(v=>v>50000));
+        irMax = Math.max(irMax, ...irBuf);
+      } else { irMin = Infinity; irMax = -Infinity; }
+
+      // BPM
+      const bpm = data.bpm;
+      if (bpm > 0) {
+        hrVal.textContent = bpm;
+        hrSub.textContent = 'Live reading';
+        hrCard.classList.remove('no-finger');
+      } else if (bpm === 0) {
+        hrVal.textContent = '--';
+        hrSub.textContent = 'Calculating…';
+        hrCard.classList.remove('no-finger');
+      } else {
+        hrVal.textContent = '--';
+        hrSub.textContent = 'Place finger on sensor';
+        hrCard.classList.add('no-finger');
+      }
+
+      // Accel
+      updateAxis(barX, valX, data.ax || 0);
+      updateAxis(barY, valY, data.ay || 0);
+      updateAxis(barZ, valZ, data.az || 0);
+    }
+
+    if (msg.destinationName === TOPIC_FALL && data.fall) {
+      const t = new Date().toLocaleTimeString();
+      fallCard.classList.remove('alert');
+      void fallCard.offsetWidth;   // reflow to re-trigger shake
+      fallCard.classList.add('alert');
+      fallStat.textContent = '⚠ FALL DETECTED!';
+      fallTime.textContent = 'At ' + t;
+      logMsg('⚠ FALL DETECTED at ' + t, true);
+    }
+  } catch(e) { /* ignore malformed */ }
+};
+
+function connect() {
+  badge.className = 'connecting';
+  badge.textContent = '● CONNECTING…';
+  client.connect({
+    useSSL: true,
+    timeout: 10,
+    onSuccess: () => {
+      badge.className = 'connected';
+      badge.textContent = '● LIVE';
+      logMsg('Connected to HiveMQ broker.');
+      client.subscribe(TOPIC_VITALS);
+      client.subscribe(TOPIC_FALL);
+    },
+    onFailure: (e) => {
+      badge.className = 'error';
+      badge.textContent = '● ERROR';
+      logMsg('Connection failed: ' + e.errorMessage, true);
+      setTimeout(connect, 4000);
+    }
+  });
+}
+
+connect();
+
+// ── render loop ──────────────────────────────────────────────────
+function renderLoop() { drawECG(); requestAnimationFrame(renderLoop); }
+renderLoop();
+</script>
+</body>
+</html>
